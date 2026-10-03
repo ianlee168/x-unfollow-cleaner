@@ -76,13 +76,20 @@ async def get_browser_context(async_playwright_instance):
 
 
 async def ensure_logged_in(page) -> bool:
-    """检查 cookie 是否有效"""
-    await page.goto("https://x.com", wait_until="commit", timeout=15000)
-    await asyncio.sleep(4)
-    if "login" in page.url.lower():
-        log("⚠️ Cookie 已失效，请重新登录")
+    """检查 cookie 是否有效（必须真正确认已登录，否则静默 0 结果会被误报为成功）"""
+    await page.goto("https://x.com/home", wait_until="domcontentloaded", timeout=30000)
+    await asyncio.sleep(5)
+    url = page.url.lower()
+    if "login" in url or "onboarding" in url or "i/flow" in url:
+        log("❌ Cookie 已失效，请重新登录")
         return False
-    return True
+    try:
+        if await page.query_selector('[data-testid="SideNav_AccountSwitcher_Button"]'):
+            return True
+    except Exception:
+        pass
+    log("❌ Cookie 已失效（未出现已登录界面），请重新登录")
+    return False
 
 
 async def login(context) -> bool:
@@ -217,14 +224,27 @@ async def run_cleaner(username: str, min_following: int, max_following: int, lim
         log("📂 使用已保存的 cookies...")
         page = await context.new_page()
         if not await ensure_logged_in(page):
+            await page.close()
+            if not os.environ.get("DISPLAY"):
+                log("❌ 非交互环境（无 DISPLAY）：无法弹出浏览器引导登录，请手动刷新 cookie 文件后重跑")
+                await browser.close()
+                await p.stop()
+                raise SystemExit(2)
             if not await login(context):
                 await browser.close()
                 await p.stop()
-                return
-        await page.close()
+                raise SystemExit(2)
+        else:
+            await page.close()
 
     # 抓取所有 following
     all_following = await collect_following(context, username)
+
+    if not all_following:
+        log("❌ Cookie 已失效或页面未登录：抓到 0 个 following 账号，终止（未做任何操作）")
+        await browser.close()
+        await p.stop()
+        raise SystemExit(2)
 
     if limit > 0:
         all_following = all_following[:limit]
