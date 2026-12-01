@@ -1,0 +1,10 @@
+# X Unfollow Cleaner 白名单样例
+# 用法：cp allowlist.example.txt ~/.x-unfollow-allowlist.txt 然后按需改
+# 一行一个 handle（可带 @），# 后为注释，大小写不敏感，支持通配符
+#
+# 示例：
+# elonmusk
+# @YouTube
+# deepseek_ai
+# *bbc*          ← 任何 handle 里含 bbc 的（小心用，容易误保护）
+# nvidia*

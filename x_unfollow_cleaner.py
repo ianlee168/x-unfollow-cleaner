@@ -22,6 +22,7 @@ v2 原理：
 
 import argparse
 import asyncio
+import fnmatch
 import json
 import os
 import random
@@ -34,6 +35,8 @@ FIREFOX_BIN = os.path.expanduser("~/.cache/camoufox/camoufox-bin")
 COOKIE_FILE = os.path.expanduser("~/.x_browser_cookies.json")
 PROGRESS_FILE = "/tmp/x-unfollow-progress.json"
 LOG_FILE = "/tmp/x-unfollow-cleaner.log"
+# 白名单默认放用户主目录（各环境通用；不跟仓走，避免把个人关注名单推到公开仓）
+ALLOWLIST_FILE = os.path.expanduser("~/.x-unfollow-allowlist.txt")
 
 MUTUAL_MARKS = ("Follows you", "关注了你")
 FOLLOW_BTN_MARKERS = ("Following", "正在关注")
@@ -75,6 +78,63 @@ def load_cookies() -> list:
     if not os.path.exists(COOKIE_FILE):
         return []
     return json.load(open(COOKIE_FILE))
+
+
+def load_allowlist(path: str) -> list:
+    """读白名单，返回小写匹配模式列表。
+
+    格式：一行一个 handle（可带 @），# 后为注释；支持逗号/空格分隔多个；
+    也支持 shell 通配符（如 `*bbc*`、`nvidia*`），大小写不敏感。
+    """
+    patterns = []
+    if not path or not os.path.exists(path):
+        return patterns
+    try:
+        with open(path, encoding="utf-8") as f:
+            for raw in f:
+                line = raw.split("#", 1)[0].strip()
+                if not line:
+                    continue
+                for token in re.split(r"[,\s]+", line):
+                    token = token.strip().lstrip("@").lower()
+                    if token:
+                        patterns.append(token)
+    except Exception as e:
+        log(f"⚠️ 读取白名单失败（{path}）: {e}")
+    return patterns
+
+
+def is_allowlisted(handle: str, patterns: list) -> bool:
+    h = (handle or "").lower().lstrip("@")
+    return any(fnmatch.fnmatchcase(h, p) for p in patterns)
+
+
+def partition_allowlisted(handles: list, patterns: list):
+    """把待删名单拆成 (白名单保护, 真正要删)"""
+    protected, clean = [], []
+    for h in handles:
+        (protected if is_allowlisted(h, patterns) else clean).append(h)
+    return protected, clean
+
+
+def add_to_allowlist(path: str, handles: list) -> int:
+    """把 handle 追加到白名单文件（去重、去 @、小写），返回真正新增的个数"""
+    existing = set(load_allowlist(path))
+    new = []
+    for raw in handles:
+        for token in re.split(r"[,\s]+", raw.strip().lstrip("@")):
+            token = token.strip().lower()
+            if token and token not in existing and token not in new:
+                new.append(token)
+    if not new:
+        return 0
+    header_needed = not os.path.exists(path) or os.path.getsize(path) == 0
+    with open(path, "a", encoding="utf-8") as f:
+        if header_needed:
+            f.write("# X Unfollow Cleaner 白名单：一行一个 handle，# 后为注释，支持通配符 *\n")
+        for h in new:
+            f.write(h + "\n")
+    return len(new)
 
 
 async def get_browser_context(pw):
@@ -276,8 +336,14 @@ async def unfollow_inline(page, handle: str) -> bool:
         return False
 
 
-async def run_cleaner(username: str, min_following: int, max_following: int, limit: int, dry_run: bool):
+async def run_cleaner(username: str, min_following: int, max_following: int, limit: int, dry_run: bool,
+                      allowlist_path: str = ALLOWLIST_FILE):
     progress = load_progress()
+    allow_patterns = load_allowlist(allowlist_path)
+    if allow_patterns:
+        log(f"🛡️ 白名单已加载 {len(allow_patterns)} 条规则（{allowlist_path}）")
+    else:
+        log(f"⚠️ 白名单为空或不存在（{allowlist_path}），本次不做白名单保护")
     p = await async_playwright().start()
     browser, context = await get_browser_context(p)
 
@@ -313,9 +379,14 @@ async def run_cleaner(username: str, min_following: int, max_following: int, lim
 
     non_mutual = [h for h, mutual in following.items() if not mutual]
     mutual = [h for h, mutual in following.items() if mutual]
+    protected, non_mutual_clean = partition_allowlisted(non_mutual, allow_patterns)
     already = set(progress.get("unfollowed", []))
-    candidates = [h for h in non_mutual if h not in already]
+    candidates = [h for h in non_mutual_clean if h not in already]
     log(f"📊 互关 {len(mutual)} / 未回关 {len(non_mutual)} / 历史已删 {len(already)}")
+    if protected:
+        shown = ", ".join("@" + h for h in protected[:40])
+        more = f" ...（共 {len(protected)} 个）" if len(protected) > 40 else ""
+        log(f"🛡️ 白名单保护 {len(protected)} 个（不删）: {shown}{more}")
 
     if dry_run:
         log(f"🧪 Dry-run：本次可清理 {len(candidates)} 个: " + ", ".join("@" + h for h in candidates[:80]) + (" ..." if len(candidates) > 80 else ""))
@@ -409,7 +480,7 @@ async def run_cleaner(username: str, min_following: int, max_following: int, lim
     log("")
     log(f"🏁 完成！成功删除: {ok}, 失败: {fail}")
     log(f"📉 following: {initial_count if initial_count is not None else '未知'} → {final_count if final_count is not None else '未知'}")
-    log(f"   本轮扫描：互关 {len(mutual)}，未回关 {len(non_mutual)}，总抓到 {len(following)}")
+    log(f"   本轮扫描：互关 {len(mutual)}，未回关 {len(non_mutual)}，白名单保护 {len(protected)}，总抓到 {len(following)}")
 
     await page.close()
     await browser.close()
@@ -418,13 +489,32 @@ async def run_cleaner(username: str, min_following: int, max_following: int, lim
 
 async def main():
     parser = argparse.ArgumentParser(description="X Unfollow Cleaner - 清理未回关账号")
-    parser.add_argument("--username", "-u", required=True, help="X 用户名（不含 @）")
+    parser.add_argument("--username", "-u", help="X 用户名（不含 @）；--show-allowlist / --allowlist-add 时可省略")
     parser.add_argument("--min-following", type=int, default=0, help="兼容参数（v2 用 Follows-you 徽章判定，不再逐个读 following 数）")
     parser.add_argument("--max-following", type=int, default=999999, help="兼容参数（同 --min-following）")
     parser.add_argument("--limit", type=int, default=0, help="最多处理个数（0=不限）")
     parser.add_argument("--dry-run", action="store_true", help="只列出，不实际操作")
     parser.add_argument("--login", action="store_true", help="弹出浏览器引导登录")
+    parser.add_argument("--allowlist", default=ALLOWLIST_FILE,
+                        help=f"白名单文件路径（默认 {ALLOWLIST_FILE}）")
+    parser.add_argument("--allowlist-add", nargs="+", metavar="HANDLE",
+                        help="把 handle 追加进白名单后退出（不跑清理）")
+    parser.add_argument("--show-allowlist", action="store_true", help="打印当前白名单后退出")
     args = parser.parse_args()
+
+    if args.show_allowlist:
+        pats = load_allowlist(args.allowlist)
+        print(f"白名单文件: {args.allowlist}")
+        print("\n".join(pats) if pats else "(空)")
+        return
+
+    if args.allowlist_add:
+        n = add_to_allowlist(args.allowlist, args.allowlist_add)
+        print(f"白名单 {args.allowlist}: 新增 {n} 条")
+        return
+
+    if not args.username:
+        parser.error("--username/-u 必填（只有 --show-allowlist / --allowlist-add 可以不给）")
 
     if os.path.exists(LOG_FILE):
         os.remove(LOG_FILE)
@@ -438,7 +528,8 @@ async def main():
         return
 
     username = args.username.lstrip("@")
-    await run_cleaner(username, args.min_following, args.max_following, args.limit, args.dry_run)
+    await run_cleaner(username, args.min_following, args.max_following, args.limit, args.dry_run,
+                      allowlist_path=args.allowlist)
 
 
 if __name__ == "__main__":

@@ -51,7 +51,21 @@ python3 x_unfollow_cleaner.py -u ianlee168 --dry-run
 
 # 分批（本次最多处理 N 个）
 python3 x_unfollow_cleaner.py -u ianlee168 --limit 50
+
+# 白名单（永不删除的账号）
+python3 x_unfollow_cleaner.py --show-allowlist          # 看当前名单
+python3 x_unfollow_cleaner.py --allowlist-add elonmusk  # 追加
 ```
+
+### 白名单（allowlist）
+
+默认文件 `~/.x-unfollow-allowlist.txt`（可用 `--allowlist PATH` 指定别的路径）。
+一行一个 handle，可带 `@`，`#` 之后是注释，大小写不敏感，支持 shell 通配符
+（`*bbc*`、`nvidia*`）。名单里的账号即使没回关也**永远不删**，dry-run 和正式跑都会
+打印 `🛡️ 白名单保护 N 个`。
+
+白名单**不放仓里**（仓是 public，关注名单不外泄），所以只在本机
+`~/.x-unfollow-allowlist.txt`；换机器要自己带过去，或用 `--allowlist` 指到已有文件。
 
 ### 断点续传
 
@@ -75,6 +89,9 @@ python3 /path/to/x_unfollow_cleaner.py -u <user> --min-following 1 --max-followi
 | `--limit` | 0 | 本次最多处理多少个（0=不限） |
 | `--dry-run` | False | 只列名单，不操作 |
 | `--login` | False | 弹浏览器引导登录（需 DISPLAY） |
+| `--allowlist` | `~/.x-unfollow-allowlist.txt` | 白名单文件路径 |
+| `--allowlist-add HANDLE...` | — | 追加 handle 进白名单后退出 |
+| `--show-allowlist` | — | 打印白名单后退出（不用带 -u） |
 | `--min-following` / `--max-following` | 1 / 999999 | v2 兼容参数 |
 
 ## 踩坑（都是实测过的，别再犯）
@@ -103,6 +120,9 @@ python3 /path/to/x_unfollow_cleaner.py -u <user> --min-following 1 --max-followi
 - 2026-12-02：`@ianlee168` 802 following → 500，删除 302 个未回关（互关 500 全保留），
   失败 0。单轮 302 次 unfollow 未触发 X 限流（8~15s 冷却、整轮约 1.5 小时）。
 - 完成判据：`--dry-run` → `抓到 500 个 following / 互关 500 / 未回关 0`。
+- 2026-12-02 加白名单：45 条规则，拿上一轮被删的 304 人名单回放校验 → 保护 45 / 可删 259
+  （断言 `保护 + 可删 == 总数` 且两集合无交集）。真实 dry-run：白名单加载 45 条 → 500 following
+  全互关 → 0 候选，未误删。
 
 ## 想撤销？
 

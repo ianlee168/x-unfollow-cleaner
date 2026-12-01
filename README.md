@@ -13,6 +13,7 @@
 - ✅ 抓取账号所有 following
 - ✅ 逐一检查是否 mutual（互关）
 - ✅ 自动 unfollow 非互关账号
+- ✅ 白名单（指定账号永不删除，支持通配符）
 - ✅ following 数量过滤（可保留大 V）
 - ✅ 断点续传（失败重跑不重复）
 - ✅ 无需 API，完全浏览器自动化
@@ -59,7 +60,17 @@ python3 x_unfollow_cleaner.py -u 你的用户名 --dry-run
 
 # 只处理前 50 个
 python3 x_unfollow_cleaner.py -u 你的用户名 --limit 50
+
+# 白名单：永不删除的账号（默认文件 ~/.x-unfollow-allowlist.txt）
+python3 x_unfollow_cleaner.py --show-allowlist
+python3 x_unfollow_cleaner.py --allowlist-add elonmusk YouTube
 ```
+
+### 白名单怎么用
+
+一行一个 handle（可带 `@`），`#` 后是注释，大小写不敏感，支持通配符（`*bbc*`）。
+名单里的账号即使没回关也永远不删；每次跑都会打印 `🛡️ 白名单保护 N 个`。
+白名单文件不随仓走（避免个人关注名单进 public 仓），换机器记得带过去或用 `--allowlist` 指路径。
 
 ---
 
@@ -73,6 +84,9 @@ python3 x_unfollow_cleaner.py -u 你的用户名 --limit 50
 | `--limit` | 0 | 最多处理个数（0=不限） |
 | `--dry-run` | False | 干跑模式，不实际操作 |
 | `--login` | False | 弹出浏览器引导登录 |
+| `--allowlist` | `~/.x-unfollow-allowlist.txt` | 白名单文件路径 |
+| `--allowlist-add HANDLE...` | — | 追加 handle 后退出 |
+| `--show-allowlist` | — | 打印白名单后退出 |
 
 ---
 
@@ -105,6 +119,7 @@ cronjob create \
 - `x_unfollow_cleaner.py` — 主脚本
 - `README.md` — 使用文档
 - `SKILL.md` — Hermes Agent skill 元数据
+- `allowlist.example.txt` — 白名单样例（真名单放 `~/.x-unfollow-allowlist.txt`）
 
 ---
 
